@@ -13,7 +13,7 @@ func _ready() -> void:
 	music_player.play()
 	music_player.volume_db = -100
 	music_player.finished.connect(_finished)
-	create_tween().tween_property(music_player,"volume_db",-30,5)
+	create_tween().tween_property(music_player,"volume_db",-15,5)
 	pass # Replace with function body.
 
 var previous:AudioStream
