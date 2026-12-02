@@ -25,6 +25,7 @@ func tick(_delta:float) -> void: pass         # owner only, every physics frame
 func before_slide(_delta:float) -> void: pass # owner only, right before move_and_slide
 func after_slide(_delta:float) -> void: pass  # owner only, right after move_and_slide
 func speed_multiplier() -> float: return 1.0
+func cancel_ability() -> void: pass # called when something interrupts the monster (e.g. a jumpscare)
 
 # ---- helpers ----
 func survivors() -> Array[player]:

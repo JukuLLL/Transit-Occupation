@@ -25,6 +25,11 @@ var _head_stand_y := 0.0
 var _mesh_stand_y := 0.0
 var _mesh_stand_scale_y := 1.0
 var _crouch_tween:Tween
+var leap_body := false          # a monster ability is using a smaller body (see set_leap_body)
+var leap_height_ratio := 1.0
+var leap_radius_ratio := 1.0
+var _stand_radius := 0.0
+var _mesh_stand_scale := Vector3.ONE
 var _death_announced := false
 var escaped := false
 var _escape_sent := false
@@ -443,7 +448,7 @@ func movement(delta):
 	dash_carry = maxf(dash_carry - delta, 0.0)
 	
 	# Leftover momentum can't carry the monster through at full speed
-	if tight_count > 0:
+	if tight_count > 0 and !leap_body:
 		var flat := Vector2(velocity.x, velocity.z).limit_length(eff_speed)
 		velocity.x = flat.x
 		velocity.z = flat.y
@@ -498,7 +503,7 @@ func _physics_process(delta):
 	$Label2.text = str(grappling_target)
 	
 	speed_mult = kit.speed_multiplier() if kit != null and kit.ready_done else 1.0
-	if tight_count > 0:
+	if tight_count > 0 and !leap_body:
 		speed_mult *= tight_speed_mult
 	
 	if grab_handle == null:
@@ -663,6 +668,8 @@ func sync_jumpscare(monster_path:NodePath, spot:Vector3, away:Vector3, stand:flo
 	m._jumpscare_attack(js)
 
 func _jumpscare_lock(duration:float, pos:Vector3, yaw:float) -> void:
+	if kit != null and kit.has_method("cancel_ability"):
+		kit.cancel_ability() # a leap in progress is cancelled and the hitbox restored
 	jumpscare_left = duration
 	jumpscare_pos = pos
 	jumpscare_yaw = yaw
@@ -1383,43 +1390,57 @@ func carry_check(delta:float) -> bool:
 
 #region Tight space
 # Called by TightSpace volumes. A counter lets overlapping volumes work together.
+# While a leap is active (leap_body) the vent rules are skipped, but collisions stay on.
 func tight_space_enter() -> void:
 	if !monster:
 		return
 	tight_count += 1
-	if tight_count == 1:
+	if tight_count == 1 and !leap_body:
 		_set_crouch(true)
 
 func tight_space_exit() -> void:
 	if !monster:
 		return
 	tight_count = maxi(tight_count - 1, 0)
-	if tight_count == 0:
+	if tight_count == 0 and !leap_body:
 		_set_crouch(false)
 
-func _set_crouch(on:bool) -> void:
-	if on == crouched:
+func _ensure_capsule() -> void:
+	if _capsule != null:
 		return
-	crouched = on
-	if _capsule == null:
-		for c in get_children():
-			if c is CollisionShape3D and c.shape is CapsuleShape3D:
-				_body_shape = c
-				_capsule = c.shape.duplicate() # never edit a resource shared with other players
-				c.shape = _capsule
-				_stand_height = _capsule.height
-				_shape_stand_y = c.position.y
-				break
-		if is_instance_valid(plr_head):
-			_head_stand_y = plr_head.position.y
-		if player_mesh != null:
-			_mesh_stand_y = player_mesh.position.y
-			_mesh_stand_scale_y = player_mesh.scale.y
+	for c in get_children():
+		if c is CollisionShape3D and c.shape is CapsuleShape3D:
+			_body_shape = c
+			_capsule = c.shape.duplicate() # never edit a resource shared with other players
+			c.shape = _capsule
+			_stand_height = _capsule.height
+			_stand_radius = _capsule.radius
+			_shape_stand_y = c.position.y
+			break
+	if is_instance_valid(plr_head):
+		_head_stand_y = plr_head.position.y
+	if player_mesh != null:
+		_mesh_stand_y = player_mesh.position.y
+		_mesh_stand_scale_y = player_mesh.scale.y
+		_mesh_stand_scale = player_mesh.scale
+
+# One place that sizes the body: normal, crouched (vents) or leaping
+func _refresh_body() -> void:
+	_ensure_capsule()
 	if _capsule == null:
 		return
+	var h_ratio := 1.0
+	var r_ratio := 1.0
+	if leap_body:
+		h_ratio = leap_height_ratio
+		r_ratio = leap_radius_ratio
+	elif crouched:
+		h_ratio = crouch_height_ratio
 	
-	var new_h := maxf(_stand_height * crouch_height_ratio if on else _stand_height, _capsule.radius * 2.0 + 0.01)
+	var new_r := maxf(_stand_radius * r_ratio, 0.05)
+	var new_h := maxf(_stand_height * h_ratio, new_r * 2.0 + 0.01)
 	var drop := _stand_height - new_h
+	_capsule.radius = new_r
 	_capsule.height = new_h
 	_body_shape.position.y = _shape_stand_y - drop / 2.0 # feet stay on the floor
 	
@@ -1430,8 +1451,14 @@ func _set_crouch(on:bool) -> void:
 		_crouch_tween.tween_property(plr_head, "position:y", _head_stand_y - drop, 0.15)
 	if player_mesh != null:
 		var k := new_h / _stand_height
-		_crouch_tween.tween_property(player_mesh, "scale:y", _mesh_stand_scale_y * k, 0.15)
+		_crouch_tween.tween_property(player_mesh, "scale", Vector3(_mesh_stand_scale.x * r_ratio, _mesh_stand_scale.y * k, _mesh_stand_scale.z * r_ratio), 0.15)
 		_crouch_tween.tween_property(player_mesh, "position:y", _mesh_stand_y - drop / 2.0, 0.15)
+
+func _set_crouch(on:bool) -> void:
+	if on == crouched:
+		return
+	crouched = on
+	_refresh_body()
 	
 	var ap := find_child("AnimationPlayer", true, false) as AnimationPlayer
 	if ap != null and ap.has_animation(crouch_anim):
@@ -1439,6 +1466,21 @@ func _set_crouch(on:bool) -> void:
 			ap.play(crouch_anim)
 		else:
 			ap.play_backwards(crouch_anim)
+
+# A monster ability (the leap) shrinks the body. Always call it with on=false to restore.
+func set_leap_body(on:bool, height_ratio:float = 1.0, radius_ratio:float = 1.0) -> void:
+	leap_body = on
+	leap_height_ratio = height_ratio
+	leap_radius_ratio = radius_ratio
+	if on:
+		_refresh_body()
+	else:
+		# Back to normal: crouch if we are inside a vent right now
+		var should_crouch := tight_count > 0
+		if should_crouch != crouched:
+			_set_crouch(should_crouch)
+		else:
+			_refresh_body()
 #endregion
 
 #region Traversal
