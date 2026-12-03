@@ -19,9 +19,7 @@ func _ready() -> void:
 	survivor_only_toggle.offset_bottom = -24
 	survivor_only_toggle.toggled.connect(_on_survivor_only_toggled)
 	GDSync.player_set_data("SURVIVOR_ONLY", false) # default: queued for both roles
-	await get_tree().create_timer(1).timeout
-	$start.visible = GDSync.is_host()
-	pass # Replace with function body.
+	$start.visible = false
 	
 func _on_survivor_only_toggled(on:bool) -> void:
 	GDSync.player_set_data("SURVIVOR_ONLY", on)
@@ -34,11 +32,20 @@ const COUNTDOWN := 30.0
 var last_shown := -1
 
 func _process(_delta: float) -> void:
-	if GDSync.is_host():
+	var host_now := _is_lobby_host()
+	if $start.visible != (host_now and !started):
+		$start.visible = host_now and !started
+	if host_now:
 		var secs := ceili($Timer.time_left) if !$Timer.is_stopped() else -1
 		if secs != last_shown:
 			last_shown = secs
 			GDSync.call_func_all(_set_time_text, secs)
+
+# Only counts as host once we are actually inside the lobby
+func _is_lobby_host() -> bool:
+	if !GDSync.lobby_get_all_clients().has(GDSync.get_client_id()):
+		return false
+	return GDSync.is_host()
 			
 func _check_full() -> void:
 	await get_tree().process_frame # let the client list update first
